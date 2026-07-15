@@ -5,7 +5,6 @@ import (
 	"fmt"
 	"os"
 	"os/signal"
-	"syscall"
 
 	tea "github.com/charmbracelet/bubbletea"
 	"github.com/go-logr/logr"
@@ -13,9 +12,6 @@ import (
 	"k8s.io/klog/v2"
 )
 
-// silenceKubernetesLogging stops client-go/klog from writing to stderr —
-// a TUI owns the terminal, and stray writes shred the alt screen. Forward
-// failures still reach the log panel via the event channel.
 func silenceKubernetesLogging() {
 	klog.SetLogger(logr.Discard())
 	utilruntime.ErrorHandlers = []utilruntime.ErrorHandler{
@@ -30,7 +26,6 @@ const (
 	screenMain
 )
 
-// rootModel owns which screen is visible and routes messages to it.
 type rootModel struct {
 	currentScreen     screen
 	welcome           welcomeModel
@@ -54,7 +49,6 @@ func (m rootModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		m.chosenKubeconfig = msg.path
 		m.currentScreen = screenMain
 		m.main = newMainModel(msg.path)
-		// replay the last known window size so the main screen lays out immediately
 		var sizeCmd tea.Cmd
 		m.main, sizeCmd = m.main.Update(m.lastWindowSizeMsg)
 		return m, tea.Batch(m.main.Init(), sizeCmd)
@@ -82,33 +76,43 @@ func (m rootModel) View() string {
 	return ""
 }
 
-// cleanupSystemState undoes everything k8sfwd put on this machine:
-// tagged /etc/hosts lines and lo0 aliases — including strays from a
-// previous crashed run. Safe to call multiple times.
 func cleanupSystemState() {
 	_ = globalHosts.PurgeAll()
 	globalLoopback.ReleaseAll()
-	sweepStrayLoopbackAliases()
+	if _, err := platformSweepStrayAliases(); err != nil {
+		fmt.Fprintf(os.Stderr, "warning: could not sweep stray loopback aliases: %v\n", err)
+	}
 }
 
-// runCleanupCommand is the manual escape hatch: `sudo k8sfwd cleanup`.
 func runCleanupCommand() {
 	if err := globalHosts.PurgeAll(); err != nil {
 		fmt.Fprintf(os.Stderr, "k8sfwd cleanup: %s: %v\n", hostsFilePath, err)
 		os.Exit(1)
 	}
 	fmt.Printf("removed all '%s' lines from %s\n", hostsTagPrefix, hostsFilePath)
-	if removed := sweepStrayLoopbackAliases(); len(removed) > 0 {
-		fmt.Printf("removed lo0 aliases: %v\n", removed)
+	removed, err := platformSweepStrayAliases()
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "\nWARNING: could not sweep loopback aliases: %v\n", err)
+		fmt.Fprintln(os.Stderr, "")
+		fmt.Fprintln(os.Stderr, "to clean up manually:")
+		fmt.Fprintln(os.Stderr, "  1. find your loopback interface index:")
+		fmt.Fprintln(os.Stderr, "       netsh interface ipv4 show interfaces")
+		fmt.Fprintln(os.Stderr, "  2. list addresses on it (replace <IDX> with the index):")
+		fmt.Fprintln(os.Stderr, "       netsh interface ipv4 show ipaddresses interface=<IDX>")
+		fmt.Fprintln(os.Stderr, "  3. delete each 127.1.* address:")
+		fmt.Fprintln(os.Stderr, "       netsh interface ipv4 delete address interface=<IDX> address=<IP>")
+		os.Exit(1)
+	}
+	if len(removed) > 0 {
+		fmt.Printf("removed loopback aliases: %v\n", removed)
 	} else {
-		fmt.Println("no stray lo0 aliases found")
+		fmt.Println("no stray loopback aliases found")
 	}
 }
 
 func main() {
-	if os.Geteuid() != 0 {
-		fmt.Fprintln(os.Stderr, "k8sfwd needs root to edit /etc/hosts and add loopback aliases.")
-		fmt.Fprintln(os.Stderr, "run: sudo k8sfwd")
+	if err := checkPrivilege(); err != nil {
+		fmt.Fprintln(os.Stderr, err)
 		os.Exit(1)
 	}
 
@@ -117,19 +121,20 @@ func main() {
 		return
 	}
 
-	// purge leftovers a previous crashed run may have left behind
 	if err := globalHosts.PurgeAll(); err != nil {
 		fmt.Fprintf(os.Stderr, "k8sfwd: cleaning %s: %v\n", hostsFilePath, err)
 		os.Exit(1)
 	}
-	sweepStrayLoopbackAliases()
+	if _, err := platformSweepStrayAliases(); err != nil {
+		fmt.Fprintf(os.Stderr, "k8sfwd: warning: could not sweep stray aliases: %v\n", err)
+	}
 	defer cleanupSystemState()
 
 	silenceKubernetesLogging()
 	program := tea.NewProgram(newRootModel(), tea.WithAltScreen())
 
 	signalCh := make(chan os.Signal, 1)
-	signal.Notify(signalCh, syscall.SIGINT, syscall.SIGTERM)
+	signal.Notify(signalCh, platformSignals()...)
 	go func() {
 		<-signalCh
 		program.Quit()

@@ -10,8 +10,6 @@ import (
 )
 
 const (
-	hostsFilePath = "/etc/hosts"
-	// cleanup matches this prefix only, so even a hand-mangled line gets purged
 	hostsTagPrefix = "# k8sfwd"
 	hostsTag       = "# k8sfwd - delete me if you want"
 )
