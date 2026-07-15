@@ -639,7 +639,7 @@ func (m mainModel) renderHeader() string {
 		headerAccentStyle.Render(fmt.Sprintf("%d", totalFailed)),
 		headerAccentStyle.Render(fmt.Sprintf("%d", totalConnecting)),
 		headerAccentStyle.Render(uptime))
-	line3 := dimTextStyle.Background(lipgloss.Color("236")).Render("k8sfwd v1.0.0")
+	line3 := dimTextStyle.Background(lipgloss.Color("236")).Render("k8sfwd v1.1.0")
 
 	details := strings.Join([]string{line1, line2, line3}, "\n")
 	logo := headerAccentStyle.Render(asciiLogo)
