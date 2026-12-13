@@ -72,8 +72,9 @@ func saveAppState(state AppState) error {
 }
 
 // discoverKubeconfigPaths returns every kubeconfig candidate we can find:
-// files in ~/.kube (non-recursive, skipping known non-config entries),
-// the KUBECONFIG env var, and paths the user added manually.
+// the KUBECONFIG env var (kept on top, in env order), then files in ~/.kube
+// (non-recursive, skipping known non-config entries) and paths the user
+// added manually.
 func discoverKubeconfigPaths(state AppState) []string {
 	seen := map[string]bool{}
 	var paths []string
@@ -87,6 +88,11 @@ func discoverKubeconfigPaths(state AppState) []string {
 		seen[p] = true
 		paths = append(paths, p)
 	}
+
+	for _, p := range filepath.SplitList(os.Getenv("KUBECONFIG")) {
+		addPath(p)
+	}
+	envCount := len(paths)
 
 	homeDir, _ := os.UserHomeDir()
 	kubeDir := filepath.Join(homeDir, ".kube")
@@ -102,13 +108,10 @@ func discoverKubeconfigPaths(state AppState) []string {
 		addPath(filepath.Join(kubeDir, name))
 	}
 
-	for _, p := range filepath.SplitList(os.Getenv("KUBECONFIG")) {
-		addPath(p)
-	}
 	for _, p := range state.AddedKubeconfigPaths {
 		addPath(p)
 	}
 
-	sort.Strings(paths)
+	sort.Strings(paths[envCount:])
 	return paths
 }
